@@ -1,0 +1,17 @@
+{
+  "name": "strata",
+  "version-string": "0.1.0",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec",
+        "avformat"
+      ]
+    },
+    "catch2",
+    "nlohmann-json"
+  ],
+  "builtin-baseline": "d3a1e8c161275780ebf2eebd8c6b70d9fabc0a19"
+}
