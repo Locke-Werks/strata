@@ -13,6 +13,8 @@ struct ReportOptions {
     bool includeFields = true;
     bool expandLazy = false;   // expand lazy nodes (can be slow on huge files)
     int maxDepth = -1;         // -1 = unlimited
+    bool includeSamples = false;  // full per-sample list in JSON (large)
+    bool includeCodec = true;     // codec_params in streams
 };
 
 inline constexpr int kReportSchemaVersion = 1;
