@@ -1,0 +1,77 @@
+# Forge installer for Strata. Key reference: Locke-Werks/Forge docs/config-schema.md.
+# The payload directory is flat: everything in it lands in {InstallDir}.
+
+[product]
+name         = "Strata"
+# Rewritten from the tag by the release workflow.
+version      = "0.1.0"
+publisher    = "Locke Werks"
+description  = "Media file structure analyzer."
+copyright    = "Copyright (c) 2026 Locke Werks"
+url          = "https://github.com/Locke-Werks/Strata"
+icon         = "../assets/strata.ico"
+# Stable across versions: upgrade detection keys off it.
+upgrade_code = "9bae1dd5-3652-4740-a675-bfbc36d7da1b"
+aumid        = "LockeWerks.Strata"
+
+[install]
+scope     = "machine"
+dir       = "{ProgramFiles}\\Locke Werks\\Strata"
+elevation = "required"
+
+[[options]]
+id      = "explorer"
+label   = "Add \"Inspect with Strata\" to the Explorer context menu"
+detail  = "Registers a package for your account so the entry appears in the Windows 11 menu. Runs as you, not as the administrator."
+default = true
+
+[[options]]
+id      = "path"
+label   = "Add the strata command-line tool to PATH"
+default = true
+
+# Sparse package registration with an external location needs Windows 10 2004.
+[[preflight]]
+type = "os_build"
+min  = 19041
+fail = "Windows 10 version 2004 or later is required."
+
+[[preflight]]
+type  = "free_disk_space"
+bytes = 300000000
+fail  = "At least 300 MB of free space is required."
+
+[[actions]]
+type   = "shortcut"
+target = "{InstallDir}\\StrataGui.exe"
+name   = "Strata"
+
+[[actions]]
+type  = "path_append"
+value = "{InstallDir}"
+when  = "path"
+
+[[actions]]
+type = "arp"
+
+# Package registration is per-user, so this has to run in the real user's
+# token: elevated, it would register the package for the administrator.
+[[hooks.post_install]]
+id         = "register_explorer_menu"
+run        = "payload:StrataRegister.exe"
+as         = "user"
+when       = "explorer"
+args       = ["--register", "{InstallDir}"]
+sha256     = "auto"
+timeout_ms = 60000
+vital      = false
+
+[[hooks.pre_uninstall]]
+id         = "unregister_explorer_menu"
+run        = "payload:StrataRegister.exe"
+as         = "user"
+when       = "explorer"
+args       = ["--unregister"]
+sha256     = "auto"
+timeout_ms = 60000
+vital      = false
