@@ -1,0 +1,186 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+env:
+  # Pinned: [[options]], when and as = "user" need v0.3.0+, and a stale pin
+  # inverts them silently rather than failing. See Forge docs/using-forge-in-ci.md.
+  FORGE_VERSION: v0.4.1
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
+
+jobs:
+  release:
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version from tag
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'.TrimStart('v')
+          if ($v -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "tag must be vMAJOR.MINOR.PATCH, got ${{ github.ref_name }}" }
+          "STRATA_VERSION=$v" | Out-File -Append $env:GITHUB_ENV
+          "STRATA_MSIX_VERSION=$v.0" | Out-File -Append $env:GITHUB_ENV
+          $toml = Get-Content installer/installer.toml -Raw
+          $toml = $toml -replace '(?m)^version(\s*)= ".*"', "version`$1= `"$v`""
+          [IO.File]::WriteAllText("$PWD/installer/installer.toml", $toml)
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-
+
+      - name: Prepare vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -Append $env:GITHUB_ENV
+          git -C $env:VCPKG_INSTALLATION_ROOT fetch --quiet origin
+          git -C $env:VCPKG_INSTALLATION_ROOT checkout --quiet (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        run: cmake --preset windows
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      # Our own binaries, the unsigned ffmpeg DLLs and the sparse package go in
+      # one folder for signing. Qt's DLLs keep the signature The Qt Company put
+      # on them, so they are staged afterwards and not re-signed.
+      - name: Collect binaries to sign
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path tosign | Out-Null
+          foreach ($f in 'StrataGui.exe', 'strata.exe', 'StrataShell.dll', 'StrataRegister.exe') {
+            Copy-Item "build/bin/Release/$f" tosign/
+          }
+          Copy-Item build/vcpkg_installed/x64-windows/bin/av*.dll tosign/
+          Copy-Item build/vcpkg_installed/x64-windows/bin/sw*.dll tosign/ -ErrorAction SilentlyContinue
+          ./shell/package/build-sparse.ps1 -Version $env:STRATA_MSIX_VERSION -OutDir tosign
+
+      # Before staging: Forge extracts payload members verbatim, so anything
+      # unsigned going in stays unsigned on disk.
+      - name: Sign the payload
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net
+          trusted-signing-account-name: specterpoint
+          certificate-profile-name: specterpoint
+          files-folder: tosign
+          files-folder-filter: exe,dll,msix
+          file-digest: SHA256
+          # Certificates last three days; without a timestamp the signature
+          # stops validating within the week.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify payload signatures
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem tosign -File) {
+            if ($f.Extension -eq '.msix') {
+              signtool verify /pa $f.FullName
+              if ($LASTEXITCODE -ne 0) { throw "$($f.Name) is not signed" }
+              continue
+            }
+            $sig = Get-AuthenticodeSignature $f.FullName
+            "$($f.Name) : $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { throw "$($f.Name) is $($sig.Status)" }
+          }
+
+      - name: Stage payload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path stage | Out-Null
+          Copy-Item tosign/* stage/
+          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --dir stage stage/StrataGui.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          # App-local CRT, so a machine without the VC++ redistributable runs it.
+          Copy-Item "$env:VCToolsRedistDir/x64/Microsoft.VC143.CRT/*.dll" stage/
+          Get-ChildItem stage -Recurse -File | Select-Object -ExpandProperty FullName
+
+      - name: Fetch Forge
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $env:FORGE_VERSION --repo Locke-Werks/Forge `
+            --pattern '*.exe' --dir tools
+          foreach ($name in 'lwforge.exe', 'lwstub.exe') {
+            $sig = Get-AuthenticodeSignature "tools/$name"
+            "$name : $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { throw "tools/$name is $($sig.Status)" }
+          }
+
+      # No --sign: it shells out to a script that exists only in the Forge repo.
+      - name: Forge the installer
+        shell: pwsh
+        run: |
+          ./tools/lwforge.exe build `
+            --config installer/installer.toml `
+            --payload stage `
+            --stub tools/lwstub.exe `
+            --out "dist/Strata-$env:STRATA_VERSION-Setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw "lwforge failed" }
+
+      - name: Sign the installer
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net
+          trusted-signing-account-name: specterpoint
+          certificate-profile-name: specterpoint
+          files-folder: dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify installer
+        shell: pwsh
+        run: |
+          $setup = "dist/Strata-$env:STRATA_VERSION-Setup.exe"
+          $sig = Get-AuthenticodeSignature $setup
+          "installer: $($sig.Status)  $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "installer is $($sig.Status)" }
+
+          # Proves the certificate table appended by signing did not orphan
+          # the container.
+          ./tools/lwforge.exe inspect $setup
+          if ($LASTEXITCODE -ne 0) { throw "the signed installer cannot read its own container" }
+
+          $report = & $setup --check-only /O:explorer=off /O:path=off 2>&1 | Out-String
+          $report
+          if ($LASTEXITCODE -ne 0) { throw "check-only exited $LASTEXITCODE`n$report" }
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" "dist/Strata-$env:STRATA_VERSION-Setup.exe" `
+            --repo "${{ github.repository }}" `
+            --title "Strata ${{ github.ref_name }}"
