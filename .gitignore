@@ -7,3 +7,4 @@
 CMakeUserPresets.json
 .reliquary-project
 tests/fixtures/media/_tmp/
+/.claude/

@@ -43,20 +43,24 @@ std::unique_ptr<Session> analyzeFile(const std::string& path, const Options& opt
     return s;
 }
 
+namespace {
+// Sibling ranges can overlap (interleaved TS packets grouped by PID), so every
+// containing child is searched and the smallest deepest match wins.
+Node* deepestAt(Node& n, uint64_t offset, int depth) {
+    n.ensureExpanded();
+    Node* best = nullptr;
+    for (auto& c : n.children) {
+        if (!c->range.contains(offset)) continue;
+        Node* hit = depth < 64 ? deepestAt(*c, offset, depth + 1) : c.get();
+        if (!best || hit->range.size < best->range.size) best = hit;
+    }
+    return best ? best : &n;
+}
+}  // namespace
+
 Node* nodeAt(Node& root, uint64_t offset) {
     if (!root.range.contains(offset)) return nullptr;
-    Node* cur = &root;
-    for (;;) {
-        cur->ensureExpanded();
-        Node* next = nullptr;
-        for (auto& c : cur->children)
-            if (c->range.contains(offset)) {
-                next = c.get();
-                break;
-            }
-        if (!next) return cur;
-        cur = next;
-    }
+    return deepestAt(root, offset, 0);
 }
 
 }  // namespace strata
