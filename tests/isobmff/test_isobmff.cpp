@@ -271,7 +271,8 @@ TEST_CASE("isobmff vfr.mp4", "[isobmff]") {
     REQUIRE(v);
     REQUIRE(v->samples.size() > 20);
     CHECK_FALSE(v->frameRate.has_value());
-    auto* cfr = streamOf(parseFixture("faststart.mp4")->a, StreamKind::Video);
+    auto fast = parseFixture("faststart.mp4");
+    auto* cfr = streamOf(fast->a, StreamKind::Video);
     REQUIRE(cfr);
     REQUIRE(cfr->frameRate);
 }
