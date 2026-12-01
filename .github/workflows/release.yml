@@ -3,6 +3,9 @@ name: release
 on:
   push:
     tags: ['v*']
+  # Runs the whole build, sign and forge chain without publishing, so signing
+  # can be proven before a version number is spent on it.
+  workflow_dispatch:
 
 env:
   # Pinned: [[options]], when and as = "user" need v0.3.0+, and a stale pin
@@ -23,6 +26,9 @@ jobs:
         shell: pwsh
         run: |
           $v = '${{ github.ref_name }}'.TrimStart('v')
+          if ('${{ github.ref_type }}' -ne 'tag') {
+            $v = ([regex]::Match((Get-Content CMakeLists.txt -Raw), 'VERSION (\d+\.\d+\.\d+)')).Groups[1].Value
+          }
           if ($v -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "tag must be vMAJOR.MINOR.PATCH, got ${{ github.ref_name }}" }
           "STRATA_VERSION=$v" | Out-File -Append $env:GITHUB_ENV
           "STRATA_MSIX_VERSION=$v.0" | Out-File -Append $env:GITHUB_ENV
@@ -176,7 +182,15 @@ jobs:
           $report
           if ($LASTEXITCODE -ne 0) { throw "check-only exited $LASTEXITCODE`n$report" }
 
+      - name: Keep the installer from a manual run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Strata-${{ env.STRATA_VERSION }}-Setup
+          path: dist/*.exe
+
       - name: Publish
+        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
