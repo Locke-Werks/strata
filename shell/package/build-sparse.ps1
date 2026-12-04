@@ -13,7 +13,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not $Publisher) {
-    $Publisher = 'CN="Specter Point Intelligence, LLC", O="Specter Point Intelligence, LLC", L=Colorado Springs, S=Colorado, C=US'
+    $Publisher = 'CN="Specter Point Intelligence, LLC", O="Specter Point Intelligence, LLC", L=Colorado Springs, S=Colorado, C=US, PostalCode=80923'
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Version must be four numeric parts, got '$Version'"
