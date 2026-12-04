@@ -123,7 +123,10 @@ jobs:
           windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --dir stage stage/StrataGui.exe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
           # App-local CRT, so a machine without the VC++ redistributable runs it.
-          Copy-Item "$env:VCToolsRedistDir/x64/Microsoft.VC143.CRT/*.dll" stage/
+          # The folder name tracks the toolset (VC143, VC145, ...), so glob it.
+          $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+          if (-not $crt) { throw "no CRT redist under $env:VCToolsRedistDir/x64" }
+          Copy-Item "$($crt.FullName)/*.dll" stage/
           Get-ChildItem stage -Recurse -File | Select-Object -ExpandProperty FullName
 
       - name: Fetch Forge
